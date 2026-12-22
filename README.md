@@ -1,6 +1,10 @@
 # Terraform Provider for Reg.ru DNS
 
-A production-ready Terraform provider for managing DNS records on Reg.ru with dedicated resources for each DNS record type.
+This SamaraCB fork of [sport24ru/regru v1.0.2](https://github.com/sport24ru/terraform-provider-regru/tree/v1.0.2) fixes stale DNS reads during multi-record operations. Zone caches and locks are per client. Every write invalidates the affected cache, including on failure. A, AAAA, TXT and MX writes are checked against fresh records. Existing resource IDs and schemas are preserved.
+
+## Build and verification
+
+Run `go test -race ./...` and `./package-linux.sh 1.0.3` from the checked-out release commit with Go 1.26.12, Git, GNU coreutils and Info-ZIP. The archive and SHA-256 file in `dist/` are for Linux x86_64. The Go tests use synthetic records. Do not enable provider debug logging with real credentials.
 
 ## Features
 
@@ -21,12 +25,14 @@ To use this provider, you need to activate the following options in your Reg.ru 
 
 ## Installation
 
+Download the [release](https://github.com/samaracb/terraform-provider-regru/releases) and verify its SHA-256 against the pinned checksum in your configuration. Put the ZIP file in `MIRROR/registry.terraform.io/samaracb/regru/`, configure a [filesystem mirror](https://developer.hashicorp.com/terraform/cli/config/config-file#provider-installation) for this address and pin the Terraform lock file. This release is distributed through GitHub Releases. Before switching existing state, back it up and use `terraform state replace-provider registry.terraform.io/sport24ru/regru registry.terraform.io/samaracb/regru`. Check for a no-change plan before modifying records.
+
 ```hcl
 terraform {
   required_providers {
     regru = {
-      source  = "sport24ru/regru"
-      version = "~> 1.0"
+      source  = "samaracb/regru"
+      version = "= 1.0.3"
     }
   }
 }

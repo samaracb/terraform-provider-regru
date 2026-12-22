@@ -119,8 +119,6 @@ func (s *CAARecordStrategy) Read(meta interface{}, d *schema.ResourceData) error
 		return fmt.Errorf("failed to get zone records: %w", err)
 	}
 
-	log.Printf("[DEBUG] API Response: %s", string(response))
-
 	// Parse the response
 	var zoneResponse base.DNSZoneResponse
 	if err := json.Unmarshal(response, &zoneResponse); err != nil {
@@ -134,9 +132,6 @@ func (s *CAARecordStrategy) Read(meta interface{}, d *schema.ResourceData) error
 	for _, domain := range zoneResponse.Answer.Domains {
 		log.Printf("[DEBUG] Processing domain: %s, records: %d", domain.Dname, len(domain.Rrs))
 		for _, record := range domain.Rrs {
-			log.Printf("[DEBUG] Record: type=%s, subname=%s, content=%s, flag=%d, tag=%s",
-				record.Rectype, record.Subname, record.Content, record.Flag, record.Tag)
-
 			if record.Rectype == "CAA" && record.Subname == name {
 				var flag int
 				var tag string

@@ -55,8 +55,6 @@ func (s *GenericRecordStrategy) Create(meta interface{}, d *schema.ResourceData)
 	name := s.GetName(d)
 	records := s.GetRecords(d)
 
-	log.Printf("[DEBUG] Creating %s records for %s.%s: %v", s.recordType, name, zone, records)
-
 	// Convert to string slice and apply preprocessing
 	recordStrings := make([]string, len(records))
 	for i, record := range records {
@@ -64,7 +62,6 @@ func (s *GenericRecordStrategy) Create(meta interface{}, d *schema.ResourceData)
 		recordStrings[i] = s.preprocessor(recordStr)
 	}
 	sort.Strings(recordStrings)
-	log.Printf("[DEBUG] Sorted %s records for creation: %v", s.recordType, recordStrings)
 
 	s.LogResourceOperation("Creating", s.recordType, zone, name)
 
@@ -75,22 +72,22 @@ func (s *GenericRecordStrategy) Create(meta interface{}, d *schema.ResourceData)
 
 	// Add each record
 	for _, recordStr := range recordStrings {
-		log.Printf("[DEBUG] Adding %s record: %s.%s -> %s", s.recordType, name, zone, recordStr)
 		response, err := c.AddRecord(s.recordType, zone, name, recordStr, nil)
 		if err != nil {
-			return fmt.Errorf("failed to create %s record %s: %w", s.recordType, recordStr, err)
+			return fmt.Errorf("failed to create %s record %s/%s: %w", s.recordType, zone, name, err)
 		}
 
 		// Check API response for errors
 		if err := base.CheckAPIResponseForErrors(response); err != nil {
-			return fmt.Errorf("failed to create %s record %s: %w", s.recordType, recordStr, err)
+			return fmt.Errorf("failed to create %s record %s/%s: %w", s.recordType, zone, name, err)
 		}
 	}
 
-	// Set resource ID
+	if err := confirmRRSet(c, d, s.recordType, false); err != nil {
+		return err
+	}
 	s.SetResourceID(d, zone, name, s.recordType)
-
-	return s.Read(meta, d)
+	return nil
 }
 
 // Read reads DNS records using the generic pattern
@@ -107,8 +104,6 @@ func (s *GenericRecordStrategy) Read(meta interface{}, d *schema.ResourceData) e
 		return fmt.Errorf("failed to get zone records: %w", err)
 	}
 
-	log.Printf("[DEBUG] API Response: %s", string(response))
-
 	// Parse the response
 	var zoneResponse base.DNSZoneResponse
 	if err := json.Unmarshal(response, &zoneResponse); err != nil {
@@ -122,9 +117,6 @@ func (s *GenericRecordStrategy) Read(meta interface{}, d *schema.ResourceData) e
 	for _, domain := range zoneResponse.Answer.Domains {
 		log.Printf("[DEBUG] Processing domain: %s, records: %d", domain.Dname, len(domain.Rrs))
 		for _, record := range domain.Rrs {
-			log.Printf("[DEBUG] Record: type=%s, subname=%s, content=%s",
-				record.Rectype, record.Subname, record.Content)
-
 			if record.Rectype == s.recordType && record.Subname == name {
 				// Apply preprocessing to normalize the content
 				normalizedContent := s.preprocessor(record.Content)
@@ -142,7 +134,6 @@ func (s *GenericRecordStrategy) Read(meta interface{}, d *schema.ResourceData) e
 
 	// Sort records for consistent state
 	sort.Strings(foundRecords)
-	log.Printf("[DEBUG] Sorted %s records: %v", s.recordType, foundRecords)
 
 	// Set the data
 	d.Set("zone", zone)
@@ -217,35 +208,29 @@ func (s *GenericRecordStrategy) Update(meta interface{}, d *schema.ResourceData)
 
 		// Remove old records
 		for _, record := range recordsToRemove {
-			log.Printf("[DEBUG] Removing %s record: %s -> %s", s.recordType, name, record)
 			response, err := c.RemoveRecord(zone, name, s.recordType, record, nil)
 			if err != nil {
-				return fmt.Errorf("failed to remove %s record %s: %w", s.recordType, record, err)
+				return fmt.Errorf("failed to remove %s record %s/%s: %w", s.recordType, zone, name, err)
 			}
 
 			if err := base.CheckAPIResponseForErrors(response); err != nil {
-				return fmt.Errorf("failed to remove %s record %s: %w", s.recordType, record, err)
+				return fmt.Errorf("failed to remove %s record %s/%s: %w", s.recordType, zone, name, err)
 			}
 		}
 
 		// Add new records
 		for _, record := range recordsToAdd {
-			log.Printf("[DEBUG] Adding %s record: %s -> %s", s.recordType, name, record)
 			response, err := c.AddRecord(s.recordType, zone, name, record, nil)
 			if err != nil {
-				return fmt.Errorf("failed to add %s record %s: %w", s.recordType, record, err)
+				return fmt.Errorf("failed to add %s record %s/%s: %w", s.recordType, zone, name, err)
 			}
 
 			if err := base.CheckAPIResponseForErrors(response); err != nil {
-				return fmt.Errorf("failed to add %s record %s: %w", s.recordType, record, err)
+				return fmt.Errorf("failed to add %s record %s/%s: %w", s.recordType, zone, name, err)
 			}
 		}
-
-		// Invalidate cache after updates
-		c.InvalidateZoneCache(zone)
 	}
-
-	return s.Read(meta, d)
+	return confirmRRSet(c, d, s.recordType, false)
 }
 
 // Delete deletes DNS records using the generic pattern
@@ -260,20 +245,20 @@ func (s *GenericRecordStrategy) Delete(meta interface{}, d *schema.ResourceData)
 	// Remove each record
 	for _, record := range records {
 		recordStr := s.preprocessor(record.(string))
-		log.Printf("[DEBUG] Removing %s record: %s -> %s", s.recordType, name, recordStr)
 		response, err := c.RemoveRecord(zone, name, s.recordType, recordStr, nil)
 		if err != nil {
-			return fmt.Errorf("failed to delete %s record %s: %w", s.recordType, recordStr, err)
+			return fmt.Errorf("failed to delete %s record %s/%s: %w", s.recordType, zone, name, err)
 		}
 
 		if err := base.CheckAPIResponseForErrors(response); err != nil {
-			return fmt.Errorf("failed to delete %s record %s: %w", s.recordType, recordStr, err)
+			return fmt.Errorf("failed to delete %s record %s/%s: %w", s.recordType, zone, name, err)
 		}
 	}
 
-	// Invalidate cache after deletion
-	c.InvalidateZoneCache(zone)
-
+	if err := confirmRRSet(c, d, s.recordType, true); err != nil {
+		return err
+	}
+	d.SetId("")
 	return nil
 }
 

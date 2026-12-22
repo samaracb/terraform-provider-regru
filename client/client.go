@@ -7,6 +7,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sync"
+	"time"
 )
 
 // Client структура для работы с API Reg.ru
@@ -14,27 +16,19 @@ type Client struct {
 	Username string
 	Password string
 	BaseURL  string
+	zones    sync.Map // normalized DNS zone -> *zoneCache, private to this provider configuration
 }
 
-// APIError represents the error response structure
-type APIError struct {
-	ErrorCode   string            `json:"error_code"`
-	ErrorText   string            `json:"error_text"`
-	ErrorParams map[string]string `json:"error_params"`
-	Result      string            `json:"result"`
-}
-
-// APIResponse represents the full API response structure
+// Keep error details that can echo credentials out of diagnostics.
 type APIResponse struct {
-	Answer struct {
+	ErrorCode string `json:"error_code"`
+	Result    string `json:"result"`
+	Answer    struct {
 		Domains []struct {
-			ErrorCode   string            `json:"error_code"`
-			ErrorText   string            `json:"error_text"`
-			ErrorParams map[string]string `json:"error_params"`
-			Result      string            `json:"result"`
+			ErrorCode string `json:"error_code"`
+			Result    string `json:"result"`
 		} `json:"domains"`
 	} `json:"answer"`
-	Result string `json:"result"`
 }
 
 // NewClient создает новый экземпляр клиента
@@ -47,7 +41,7 @@ func NewClient(username, password string) *Client {
 }
 
 // formatHumanReadableError creates user-friendly error messages for common API errors
-func formatHumanReadableError(errorCode, errorText string, errorParams map[string]string) error {
+func formatHumanReadableError(errorCode string) error {
 	// Handle specific error codes with user-friendly messages
 	switch errorCode {
 	case "ACCESS_DENIED_FROM_IP":
@@ -69,14 +63,12 @@ func formatHumanReadableError(errorCode, errorText string, errorParams map[strin
 	case "RATE_LIMIT_EXCEEDED":
 		return fmt.Errorf("Rate limit exceeded: Too many API requests. Please wait before making additional requests.")
 	default:
-		// For unknown error codes, provide a detailed error message
-		errorMsg := fmt.Sprintf("API Error: %s (Code: %s)", errorText, errorCode)
-		if len(errorParams) > 0 {
-			errorMsg += fmt.Sprintf(" - Additional info: %v", errorParams)
-		}
-		return fmt.Errorf(errorMsg)
+		// A provider error can echo request parameters. Only expose the code.
+		return fmt.Errorf("REG.RU API error (code: %s)", errorCode)
 	}
 }
+
+var apiHTTP = &http.Client{Timeout: 60 * time.Second}
 
 // doRequest выполняет HTTP POST запрос с form-данными
 func (c *Client) doRequest(endpoint string, params url.Values) ([]byte, error) {
@@ -88,16 +80,17 @@ func (c *Client) doRequest(endpoint string, params url.Values) ([]byte, error) {
 	fullURL := fmt.Sprintf("%s/%s", c.BaseURL, endpoint)
 
 	log.Printf("[DEBUG] Making request to: %s", fullURL)
-	log.Printf("[DEBUG] Request params: %s", params.Encode())
 
 	// Выполняем POST запрос
-	resp, err := http.PostForm(fullURL, params)
+	resp, err := apiHTTP.PostForm(fullURL, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	log.Printf("[DEBUG] Response status: %s", resp.Status)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("REG.RU API returned HTTP %d", resp.StatusCode)
+	}
 
 	// Читаем тело ответа
 	body, err := io.ReadAll(resp.Body)
@@ -105,37 +98,17 @@ func (c *Client) doRequest(endpoint string, params url.Values) ([]byte, error) {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
-	log.Printf("[DEBUG] Response body: %s", string(body))
-
-	// Проверяем JSON на наличие ошибки
-	// First, try to parse as a direct error response (like ACCESS_DENIED_FROM_IP)
-	var directError APIError
-	if err := json.Unmarshal(body, &directError); err == nil {
-		if directError.Result == "error" {
-			return nil, formatHumanReadableError(directError.ErrorCode, directError.ErrorText, directError.ErrorParams)
-		}
-	}
-
-	// If not a direct error, try to parse as APIResponse
-	var apiResp APIResponse
-	if err := json.Unmarshal(body, &apiResp); err == nil {
-		// Check if the overall result is error
-		if apiResp.Result == "error" {
-			// Try to get more specific error information from the response
-			if len(apiResp.Answer.Domains) > 0 {
-				domain := apiResp.Answer.Domains[0]
-				if domain.ErrorCode != "" {
-					return nil, formatHumanReadableError(domain.ErrorCode, domain.ErrorText, domain.ErrorParams)
-				}
-			}
-			return nil, fmt.Errorf("API error: overall result is error")
-		}
-
-		// Check if any domain has an error
-		for _, domain := range apiResp.Answer.Domains {
+	// REG.RU may report a failed domain under a successful top-level result.
+	// Some mutation endpoints also support plain text responses.
+	var result APIResponse
+	if err := json.Unmarshal(body, &result); err == nil {
+		for _, domain := range result.Answer.Domains {
 			if domain.Result == "error" {
-				return nil, formatHumanReadableError(domain.ErrorCode, domain.ErrorText, domain.ErrorParams)
+				return nil, formatHumanReadableError(domain.ErrorCode)
 			}
+		}
+		if result.Result == "error" {
+			return nil, formatHumanReadableError(result.ErrorCode)
 		}
 	}
 
@@ -197,7 +170,7 @@ func (c *Client) AddRecord(recordType, domainName, subdomain, value string, prio
 	}
 
 	// Выполнение запроса
-	return c.doRequest(endpoint, params)
+	return c.write(endpoint, params)
 }
 
 // AddSRVRecord adds an SRV record with priority, weight, and port
@@ -218,7 +191,7 @@ func (c *Client) AddSRVRecord(domainName, subdomain, target string, priority, we
 		params.Add("port", fmt.Sprintf("%d", *port))
 	}
 
-	return c.doRequest("zone/add_srv", params)
+	return c.write("zone/add_srv", params)
 }
 
 // AddCAARecord adds a CAA record with flag and tag
@@ -251,9 +224,7 @@ func (c *Client) AddCAARecord(domainName, subdomain, value string, flag *int, ta
 		log.Printf("[DEBUG] Added default tag parameter: issue")
 	}
 
-	log.Printf("[DEBUG] Final parameters: %v", params)
-
-	return c.doRequest("zone/add_caa", params)
+	return c.write("zone/add_caa", params)
 }
 
 // RemoveCAARecord removes a CAA record with flag and tag
@@ -282,7 +253,7 @@ func (c *Client) RemoveCAARecord(domainName, subdomain, value string, flag *int,
 	}
 
 	// Use the generic remove_record endpoint
-	return c.doRequest("zone/remove_record", params)
+	return c.write("zone/remove_record", params)
 }
 
 // RemoveSRVRecord removes an SRV record with priority, weight, and port
@@ -305,7 +276,7 @@ func (c *Client) RemoveSRVRecord(domainName, subdomain, target string, priority,
 	}
 
 	// Use the generic remove_record endpoint instead of remove_srv
-	return c.doRequest("zone/remove_record", params)
+	return c.write("zone/remove_record", params)
 }
 
 // RemoveRecord удаляет запись
@@ -322,13 +293,5 @@ func (c *Client) RemoveRecord(domainName, subdomain, recordType, content string,
 		params.Add("priority", fmt.Sprintf("%d", *priority))
 	}
 
-	return c.doRequest("zone/remove_record", params)
-}
-
-// GetRecords получает все записи для зоны
-func (c *Client) GetRecords(domainName string) ([]byte, error) {
-	params := url.Values{}
-	params.Add("dname", domainName)
-
-	return c.doRequest("zone/get_resource_records", params)
+	return c.write("zone/remove_record", params)
 }

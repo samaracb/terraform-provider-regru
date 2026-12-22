@@ -47,7 +47,7 @@ func (s *SRVRecordStrategy) parseSRVRecords(d *schema.ResourceData) ([]SRVRecord
 
 	for _, recordBlock := range srvRecordBlocks {
 		recordMap := recordBlock.(map[string]interface{})
-		
+
 		priority := recordMap["priority"].(int)
 		weight := recordMap["weight"].(int)
 		port := recordMap["port"].(int)
@@ -130,8 +130,6 @@ func (s *SRVRecordStrategy) Read(meta interface{}, d *schema.ResourceData) error
 		return fmt.Errorf("failed to get zone records: %w", err)
 	}
 
-	log.Printf("[DEBUG] API Response: %s", string(response))
-
 	// Parse the response
 	var zoneResponse base.DNSZoneResponse
 	if err := json.Unmarshal(response, &zoneResponse); err != nil {
@@ -145,9 +143,6 @@ func (s *SRVRecordStrategy) Read(meta interface{}, d *schema.ResourceData) error
 	for _, domain := range zoneResponse.Answer.Domains {
 		log.Printf("[DEBUG] Processing domain: %s, records: %d", domain.Dname, len(domain.Rrs))
 		for _, record := range domain.Rrs {
-			log.Printf("[DEBUG] Record: type=%s, subname=%s, content=%s, prio=%d, weight=%d, port=%d",
-				record.Rectype, record.Subname, record.Content, record.Prio, record.Weight, record.Port)
-
 			if record.Rectype == "SRV" && record.Subname == name {
 				// For SRV records, match by priority if specified
 				if expectedPriority != nil && record.Prio != *expectedPriority {
@@ -210,10 +205,10 @@ func (s *SRVRecordStrategy) Read(meta interface{}, d *schema.ResourceData) error
 		priority, _ := strconv.Atoi(parts[0])
 		weight, _ := strconv.Atoi(parts[1])
 		port, _ := strconv.Atoi(parts[2])
-		
+
 		// Sort targets for consistent state
 		sort.Strings(targets)
-		
+
 		recordBlock := map[string]interface{}{
 			"priority": priority,
 			"weight":   weight,
@@ -230,13 +225,13 @@ func (s *SRVRecordStrategy) Read(meta interface{}, d *schema.ResourceData) error
 		if prioI != prioJ {
 			return prioI < prioJ
 		}
-		
+
 		weightI := recordBlocks[i]["weight"].(int)
 		weightJ := recordBlocks[j]["weight"].(int)
 		if weightI != weightJ {
 			return weightI < weightJ
 		}
-		
+
 		portI := recordBlocks[i]["port"].(int)
 		portJ := recordBlocks[j]["port"].(int)
 		return portI < portJ
@@ -349,7 +344,7 @@ func (s *SRVRecordStrategy) getOldSRVRecords(d *schema.ResourceData) ([]SRVRecor
 	var srvRecords []SRVRecord
 	for _, recordBlock := range oldRecordBlocks {
 		recordMap := recordBlock.(map[string]interface{})
-		
+
 		priority := recordMap["priority"].(int)
 		weight := recordMap["weight"].(int)
 		port := recordMap["port"].(int)

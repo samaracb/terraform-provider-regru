@@ -114,8 +114,10 @@ func (s *MXRecordStrategy) Create(client interface{}, d *schema.ResourceData) er
 		}
 	}
 
+	if err := confirmRRSet(c, d, "MX", false); err != nil {
+		return err
+	}
 	s.SetResourceID(d, zone, name, "MX")
-	c.InvalidateZoneCache(zone)
 	return nil
 }
 
@@ -257,8 +259,7 @@ func (s *MXRecordStrategy) Update(client interface{}, d *schema.ResourceData) er
 		}
 	}
 
-	c.InvalidateZoneCache(zone)
-	return nil
+	return confirmRRSet(c, d, "MX", false)
 }
 
 // recreateAllRecords is the fallback method (original behavior)
@@ -407,8 +408,10 @@ func (s *MXRecordStrategy) Delete(client interface{}, d *schema.ResourceData) er
 		}
 	}
 
+	if err := confirmRRSet(c, d, "MX", true); err != nil {
+		return err
+	}
 	d.SetId("")
-	c.InvalidateZoneCache(zone)
 	return nil
 }
 
